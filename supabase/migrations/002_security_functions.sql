@@ -167,7 +167,7 @@ end $$;
 
 -- Aluno vira afiliado
 create or replace function public.become_affiliate(p_pix text)
-returns public.affiliates language plpgsql security definer set search_path = public as $$
+returns public.affiliates language plpgsql security definer set search_path = public, extensions as $$
 declare r public.affiliates; v_code text; v_pct int;
 begin
   if auth.uid() is null then raise exception 'Faça login'; end if;
@@ -204,7 +204,7 @@ end $$;
 
 -- Emite certificado quando todas as aulas foram concluídas
 create or replace function public.issue_certificate(p_course uuid)
-returns public.certificates language plpgsql security definer set search_path = public as $$
+returns public.certificates language plpgsql security definer set search_path = public, extensions as $$
 declare r public.certificates; v_total int; v_done int; c public.courses; p public.profiles;
 begin
   if auth.uid() is null then raise exception 'Faça login'; end if;

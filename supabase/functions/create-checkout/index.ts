@@ -2,6 +2,14 @@
 // O preço é sempre calculado aqui, no servidor, a partir do banco.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+// Chaves do projeto: aceita o formato antigo (anon/service_role) e o novo (publishable/secret)
+function envKey(legacy: string, modern: string) {
+  const v = Deno.env.get(legacy);
+  if (v) return v;
+  const raw = Deno.env.get(modern) ?? "";
+  try { const j = JSON.parse(raw); return (j.default ?? Object.values(j)[0]) as string; } catch { return raw; }
+}
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -11,8 +19,8 @@ const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
-const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
-const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const ANON = envKey("SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEYS");
+const SERVICE = envKey("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SECRET_KEYS");
 const MP_TOKEN = Deno.env.get("MP_ACCESS_TOKEN") ?? "";
 const SITE_URL = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
 
