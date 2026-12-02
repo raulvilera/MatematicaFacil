@@ -22,7 +22,7 @@ create table public.profiles (
 create table public.admin_emails (
   email text primary key
 );
-insert into public.admin_emails(email) values ('demetriusgil286@gmail.com');
+insert into public.admin_emails(email) values ('demetriusgil286@gmail.com'), ('raulvilera@gmail.com');
 
 create or replace function public.is_admin()
 returns boolean language sql stable security definer set search_path = public as $$

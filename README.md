@@ -31,7 +31,7 @@ Plataforma completa de venda e entrega de cursos, no modelo de Hotmart, Kiwify e
 - Afiliados: vendas, comissão por afiliado e "Marcar pago".
 - Configurações: nome, contatos, comissão padrão e lista de e-mails administradores.
 
-O e-mail **demetriusgil286@gmail.com** vira administrador automaticamente ao criar a conta.
+Os e-mails **demetriusgil286@gmail.com** e **raulvilera@gmail.com** viram administradores automaticamente ao criar a conta.
 
 ## Estrutura
 
