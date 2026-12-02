@@ -7,6 +7,19 @@ import { CartProvider } from './state/cart'
 import { captureRef } from './lib/util'
 import './styles.css'
 
+// Polyfill: Remove caracteres especiais dos headers antes de enviar
+const originalFetch = window.fetch
+window.fetch = function(...args) {
+  const [resource, config] = args
+  if (config && config.headers) {
+    const normalizeHeader = (val) => typeof val === 'string' ? val.normalize('NFD').replace(/[̀-ͯ]/g, '') : val
+    config.headers = Object.fromEntries(
+      Object.entries(config.headers).map(([k, v]) => [k, normalizeHeader(v)])
+    )
+  }
+  return originalFetch.call(this, resource, config)
+}
+
 captureRef()
 
 ReactDOM.createRoot(document.getElementById('root')).render(
