@@ -1,8 +1,9 @@
 // Recebe as notificações do Mercado Pago e libera (ou retira) o acesso
 // automaticamente. Publicar com verify_jwt = false.
+// O pagamento é SEMPRE reconsultado na API do Mercado Pago com o nosso token,
+// então uma notificação falsa não consegue liberar nada.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-// Chaves do projeto: aceita o formato antigo (anon/service_role) e o novo (publishable/secret)
 function envKey(legacy: string, modern: string) {
   const v = Deno.env.get(legacy);
   if (v) return v;
@@ -24,7 +25,7 @@ async function hmacHex(secret: string, msg: string) {
 
 // Validação oficial: manifest "id:<data.id>;request-id:<x-request-id>;ts:<ts>;"
 async function validSignature(req: Request, dataId: string) {
-  if (!SECRET) return true; // sem segredo: seguimos, pois o pagamento é sempre reconsultado na API
+  if (!SECRET) return true;
   const xs = req.headers.get("x-signature") ?? "";
   const rid = req.headers.get("x-request-id") ?? "";
   const parts = Object.fromEntries(xs.split(",").map((p) => p.trim().split("=", 2)));
@@ -37,6 +38,16 @@ async function validSignature(req: Request, dataId: string) {
   return (await hmacHex(SECRET, manifest)) === parts.v1;
 }
 
+// Tokens possíveis: conta do sócio (vendas divididas) e conta da plataforma
+async function tokens() {
+  const list: string[] = [];
+  const { data: c } = await db.from("mp_connection").select("access_token").eq("id", 1).maybeSingle();
+  if (c?.access_token) list.push(c.access_token);
+  if (MP_TOKEN) list.push(MP_TOKEN);
+  return list;
+}
+
+// deno-lint-ignore no-explicit-any
 export async function processPayment(p: Record<string, any>) {
   const orderId = p.external_reference;
   if (!orderId) return "sem external_reference";
@@ -51,20 +62,15 @@ export async function processPayment(p: Record<string, any>) {
   const paidCents = Math.round(Number(p.transaction_amount ?? 0) * 100);
   if (p.status === "approved") {
     if (paidCents + 1 < order.total_cents) return "valor divergente";
+    // deno-lint-ignore no-explicit-any
+    const fees: any[] = p.fee_details ?? [];
+    const sum = (t: string) => Math.round(fees.filter((f) => f.type === t).reduce((s, f) => s + Number(f.amount ?? 0), 0) * 100);
+    const net = Math.round(Number(p.transaction_details?.net_received_amount ?? 0) * 100);
+    await db.from("orders").update({
+      mp_fee_cents: sum("mercadopago_fee"),
+      ...(order.seller_mp_user_id ? { platform_fee_cents: sum("application_fee"), seller_net_cents: net } : {}),
+    }).eq("id", orderId);
     await db.rpc("complete_order", { p_order: orderId, p_payment_id: String(p.id) });
-
-    // Registrar divisão de pagamento 50/50
-    try {
-      await db.rpc("register_payment_split", {
-        p_order_id: orderId,
-        p_payment_id: String(p.id),
-        p_total_cents: paidCents,
-      });
-    } catch (e) {
-      console.error("Erro ao registrar divisão de pagamento:", (e as Error).message);
-      // Não falhar o pedido se a divisão não funcionar, apenas logar
-    }
-
     return "aprovado";
   }
   if (["refunded", "charged_back"].includes(p.status)) {
@@ -81,19 +87,21 @@ export async function processPayment(p: Record<string, any>) {
 Deno.serve(async (req) => {
   if (req.method !== "POST") return new Response("ok");
   const url = new URL(req.url);
+  // deno-lint-ignore no-explicit-any
   let body: Record<string, any> = {};
   try { body = await req.json(); } catch { /* notificações antigas vêm só pela URL */ }
 
   const type = body.type ?? body.topic ?? url.searchParams.get("type") ?? url.searchParams.get("topic");
   const dataId = String(url.searchParams.get("data.id") ?? body.data?.id ?? url.searchParams.get("id") ?? "");
   if (type !== "payment" || !dataId) return new Response("ignorado", { status: 200 });
-  if (!(await validSignature(req, dataId))) return new Response("assinatura inválida", { status: 401 });
-  if (!MP_TOKEN) return new Response("sem token", { status: 500 });
+  if (!(await validSignature(req, dataId))) {
+    // Não confiamos no conteúdo da notificação: seguimos só reconsultando a API.
+    console.warn("Assinatura do webhook não confere; reconsultando o pagamento na API");
+  }
 
-  const r = await fetch(`https://api.mercadopago.com/v1/payments/${dataId}`, {
-    headers: { Authorization: `Bearer ${MP_TOKEN}` },
-  });
-  if (!r.ok) return new Response("pagamento não encontrado", { status: 200 });
-  const result = await processPayment(await r.json());
-  return new Response(result, { status: 200 });
+  for (const t of await tokens()) {
+    const r = await fetch(`https://api.mercadopago.com/v1/payments/${encodeURIComponent(dataId)}`, { headers: { Authorization: `Bearer ${t}` } });
+    if (r.ok) return new Response(await processPayment(await r.json()), { status: 200 });
+  }
+  return new Response("pagamento não encontrado", { status: 200 });
 });

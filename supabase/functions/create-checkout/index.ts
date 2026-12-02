@@ -23,6 +23,32 @@ const ANON = envKey("SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEYS");
 const SERVICE = envKey("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SECRET_KEYS");
 const MP_TOKEN = Deno.env.get("MP_ACCESS_TOKEN") ?? "";
 const SITE_URL = (Deno.env.get("SITE_URL") ?? "").replace(/\/$/, "");
+const CLIENT_ID = Deno.env.get("MP_CLIENT_ID") ?? "";
+const CLIENT_SECRET = Deno.env.get("MP_CLIENT_SECRET") ?? "";
+
+// Token da conta do sócio conectada por OAuth (renova sozinho perto de vencer)
+// deno-lint-ignore no-explicit-any
+async function sellerToken(db: any): Promise<{ token: string; userId: string } | null> {
+  const { data: c } = await db.from("mp_connection").select("*").eq("id", 1).maybeSingle();
+  if (!c) return null;
+  const soon = c.expires_at && new Date(c.expires_at).getTime() - Date.now() < 7 * 864e5;
+  if (soon && c.refresh_token && CLIENT_ID && CLIENT_SECRET) {
+    const r = await fetch("https://api.mercadopago.com/oauth/token", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET, grant_type: "refresh_token", refresh_token: c.refresh_token }),
+    });
+    const t = r.ok ? await r.json() : null;
+    if (t?.access_token) {
+      await db.from("mp_connection").update({
+        access_token: t.access_token, refresh_token: t.refresh_token ?? c.refresh_token,
+        expires_at: t.expires_in ? new Date(Date.now() + t.expires_in * 1000).toISOString() : c.expires_at,
+        updated_at: new Date().toISOString(),
+      }).eq("id", 1);
+      return { token: t.access_token, userId: c.mp_user_id };
+    }
+  }
+  return { token: c.access_token, userId: c.mp_user_id };
+}
 
 // Data no formato exigido pelo Mercado Pago, no fuso de Brasília
 function brDate(msFromNow: number) {
@@ -97,7 +123,25 @@ Deno.serve(async (req) => {
     return json({ order_id: order.id, status: "paid" });
   }
 
-  if (!MP_TOKEN) {
+  // Divisão automática: a venda é criada na conta do sócio e o Mercado Pago
+  // separa a comissão da plataforma (conta dona da aplicação) na hora.
+  const { data: cfg } = await db.from("settings")
+    .select("split_enabled,split_platform_percent,mp_fee_pix_percent,mp_fee_card_percent").eq("id", 1).single();
+  let payToken = MP_TOKEN, sellerId: string | null = null, appFee = 0;
+  if (cfg?.split_enabled) {
+    const seller = await sellerToken(db);
+    if (!seller) {
+      await db.from("orders").update({ status: "cancelled" }).eq("id", order.id);
+      return json({ error: "Divisão de pagamentos ativada, mas a conta do sócio não está conectada" }, 503);
+    }
+    payToken = seller.token; sellerId = seller.userId;
+    const feePct = Number(method === "pix" ? cfg.mp_fee_pix_percent : cfg.mp_fee_card_percent) / 100;
+    const netAfterMp = total * (1 - feePct);
+    appFee = Math.max(0, Math.min(total - 1, Math.round(netAfterMp * Number(cfg.split_platform_percent) / 100)));
+    await db.from("orders").update({ seller_mp_user_id: sellerId, platform_fee_cents: appFee }).eq("id", order.id);
+  }
+
+  if (!payToken) {
     await db.from("orders").update({ status: "cancelled" }).eq("id", order.id);
     return json({ error: "Pagamentos ainda não configurados (MP_ACCESS_TOKEN ausente)" }, 503);
   }
@@ -111,7 +155,7 @@ Deno.serve(async (req) => {
     if (method === "pix") {
       const r = await fetch("https://api.mercadopago.com/v1/payments", {
         method: "POST",
-        headers: { Authorization: `Bearer ${MP_TOKEN}`, "Content-Type": "application/json", "X-Idempotency-Key": order.id },
+        headers: { Authorization: `Bearer ${payToken}`, "Content-Type": "application/json", "X-Idempotency-Key": order.id },
         body: JSON.stringify({
           transaction_amount: total / 100,
           description,
@@ -120,6 +164,7 @@ Deno.serve(async (req) => {
           external_reference: order.id,
           notification_url,
           date_of_expiration: brDate(30 * 60_000),
+          ...(sellerId ? { application_fee: appFee / 100 } : {}),
         }),
       });
       const p = await r.json();
@@ -138,13 +183,14 @@ Deno.serve(async (req) => {
     const back = SITE_URL ? `${SITE_URL}/pedido/${order.id}` : undefined;
     const r = await fetch("https://api.mercadopago.com/checkout/preferences", {
       method: "POST",
-      headers: { Authorization: `Bearer ${MP_TOKEN}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${payToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         items: prefItems,
         payer: { email: user.email, name: firstName },
         external_reference: order.id,
         notification_url,
         statement_descriptor: "MATFACIL",
+        ...(sellerId ? { marketplace_fee: appFee / 100 } : {}),
         ...(back ? { back_urls: { success: back, pending: back, failure: back }, auto_return: "approved" } : {}),
       }),
     });

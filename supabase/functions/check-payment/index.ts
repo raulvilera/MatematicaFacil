@@ -2,7 +2,6 @@
 // periódica da página do pedido). Garante a liberação mesmo se um webhook falhar.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-// Chaves do projeto: aceita o formato antigo (anon/service_role) e o novo (publishable/secret)
 function envKey(legacy: string, modern: string) {
   const v = Deno.env.get(legacy);
   if (v) return v;
@@ -24,6 +23,7 @@ const SERVICE = envKey("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SECRET_KEYS");
 const MP_TOKEN = Deno.env.get("MP_ACCESS_TOKEN") ?? "";
 const db = createClient(SUPABASE_URL, SERVICE);
 
+// deno-lint-ignore no-explicit-any
 async function apply(p: Record<string, any>, order: Record<string, any>) {
   await db.from("payment_events").upsert(
     { id: `${p.id}:${p.status}`, order_id: order.id, status: p.status, payload: p },
@@ -31,6 +31,14 @@ async function apply(p: Record<string, any>, order: Record<string, any>) {
   );
   const paidCents = Math.round(Number(p.transaction_amount ?? 0) * 100);
   if (p.status === "approved" && paidCents + 1 >= order.total_cents) {
+    // deno-lint-ignore no-explicit-any
+    const fees: any[] = p.fee_details ?? [];
+    const sum = (t: string) => Math.round(fees.filter((f) => f.type === t).reduce((s, f) => s + Number(f.amount ?? 0), 0) * 100);
+    const net = Math.round(Number(p.transaction_details?.net_received_amount ?? 0) * 100);
+    await db.from("orders").update({
+      mp_fee_cents: sum("mercadopago_fee"),
+      ...(order.seller_mp_user_id ? { platform_fee_cents: sum("application_fee"), seller_net_cents: net } : {}),
+    }).eq("id", order.id);
     await db.rpc("complete_order", { p_order: order.id, p_payment_id: String(p.id) });
     return true;
   }
@@ -48,9 +56,18 @@ Deno.serve(async (req) => {
   const { data: order } = await db.from("orders").select("*").eq("id", order_id).maybeSingle();
   const { data: prof } = await db.from("profiles").select("role").eq("id", user.id).single();
   if (!order || (order.user_id !== user.id && prof?.role !== "admin")) return json({ error: "Pedido não encontrado" }, 404);
-  if (order.status !== "pending" || !MP_TOKEN) return json({ status: order.status });
+  if (order.status !== "pending") return json({ status: order.status });
 
-  const h = { Authorization: `Bearer ${MP_TOKEN}` };
+  // Vendas divididas ficam na conta do sócio; as demais, na conta da plataforma
+  let token = MP_TOKEN;
+  if (order.seller_mp_user_id) {
+    const { data: c } = await db.from("mp_connection").select("access_token").eq("id", 1).maybeSingle();
+    if (c?.access_token) token = c.access_token;
+  }
+  if (!token) return json({ status: order.status });
+
+  const h = { Authorization: `Bearer ${token}` };
+  // deno-lint-ignore no-explicit-any
   let payments: Record<string, any>[] = [];
   if (order.mp_payment_id) {
     const r = await fetch(`https://api.mercadopago.com/v1/payments/${order.mp_payment_id}`, { headers: h });

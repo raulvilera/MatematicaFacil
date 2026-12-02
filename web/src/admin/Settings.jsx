@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { supabase, SUPABASE_URL } from '../lib/supabase'
 import { useCart } from '../state/cart'
 import { Loading } from '../components/Layout'
+import SplitPanel from './SplitPanel'
 
 export default function Settings() {
   const { notify } = useCart()
@@ -55,6 +56,8 @@ export default function Settings() {
           <button className="btn g" onClick={addAdmin}>Adicionar</button>
         </div>
       </div>
+
+      <SplitPanel />
 
       <div className="panel">
         <h3 style={{ marginBottom: 6 }}>Pagamentos (Mercado Pago)</h3>
