@@ -9,9 +9,6 @@ const MSG = {
   'User already registered': 'Este e-mail já tem cadastro. Use a aba Entrar.',
 }
 
-// Remove acentos de texto para evitar erro de headers HTTP
-const removeAccents = (text) => text.normalize('NFD').replace(/[̀-ͯ]/g, '')
-
 export default function Login() {
   const [params] = useSearchParams()
   const back = params.get('voltar') || '/meus-cursos'
@@ -36,7 +33,7 @@ export default function Login() {
         if (f.pass.length < 8) { setMsg(['err', 'A senha precisa ter pelo menos 8 caracteres.']); return }
         const { data, error } = await supabase.auth.signUp({
           email: f.email.trim(), password: f.pass,
-          options: { data: { full_name: removeAccents(f.name.trim()), phone: removeAccents(f.phone.trim()) }, emailRedirectTo: `${location.origin}/entrar?voltar=${encodeURIComponent(back)}` },
+          options: { data: { full_name: f.name.trim(), phone: f.phone.trim() }, emailRedirectTo: `${location.origin}/entrar?voltar=${encodeURIComponent(back)}` },
         })
         if (error) fail(error)
         else if (!data.session) setMsg(['ok', 'Conta criada! Enviamos um link de confirmação para o seu e-mail.'])

@@ -1,6 +1,6 @@
 import { Routes, Route, useLocation } from 'react-router-dom'
 import { useEffect } from 'react'
-import { configured } from './lib/supabase'
+import { configured, configError } from './lib/supabase'
 import { Nav, Footer, RequireAuth, RequireAdmin } from './components/Layout'
 import Home from './pages/Home'
 import Course from './pages/Course'
@@ -32,7 +32,7 @@ export default function App() {
 
   if (!configured) {
     return <div className="wrap band"><div className="panel"><h2>Configuração pendente</h2>
-      <p className="mut" style={{ marginTop: 10 }}>Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY nas variáveis de ambiente da hospedagem e publique de novo.</p></div></div>
+      <p className="mut" style={{ marginTop: 10 }}>{configError}</p></div></div>
   }
 
   const bare = pathname.startsWith('/aprender') || pathname.startsWith('/admin')
