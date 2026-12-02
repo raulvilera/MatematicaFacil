@@ -52,6 +52,19 @@ export async function processPayment(p: Record<string, any>) {
   if (p.status === "approved") {
     if (paidCents + 1 < order.total_cents) return "valor divergente";
     await db.rpc("complete_order", { p_order: orderId, p_payment_id: String(p.id) });
+
+    // Registrar divisão de pagamento 50/50
+    try {
+      await db.rpc("register_payment_split", {
+        p_order_id: orderId,
+        p_payment_id: String(p.id),
+        p_total_cents: paidCents,
+      });
+    } catch (e) {
+      console.error("Erro ao registrar divisão de pagamento:", (e as Error).message);
+      // Não falhar o pedido se a divisão não funcionar, apenas logar
+    }
+
     return "aprovado";
   }
   if (["refunded", "charged_back"].includes(p.status)) {
